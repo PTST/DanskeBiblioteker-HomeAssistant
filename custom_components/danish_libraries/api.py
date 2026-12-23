@@ -7,8 +7,8 @@ try:
     # pylint: disable=invalid-name
     from homeassistant.helpers.httpx_client import (
         create_async_httpx_client,
-        httpx2 as httpx,
     )
+    from homeassistant.helpers.httpx_client import httpx2 as httpx
 except ImportError:
     try:
         # Home Assistant versions before 2026.11
@@ -17,7 +17,7 @@ except ImportError:
         # Running outside Home Assistant (standalone use)
         import httpx
 
-        create_async_httpx_client = httpx.AsyncClient
+        create_async_httpx_client = httpx.AsyncClient  # pylint: disable=invalid-name
 
 from .const import (
     COMMON_LOGIN_BASE_URL,
@@ -192,7 +192,7 @@ class Library:
                 MAX_RETRIES,
             )
             await asyncio.sleep(30)
-            return await self.authenticate(_retry_count=_retry_count + 1)
+            await self.authenticate(_retry_count=_retry_count + 1)
         except httpx.ConnectError as e:
             if _retry_count >= MAX_RETRIES:
                 raise
@@ -204,7 +204,7 @@ class Library:
                 exc_info=True,
             )
             await asyncio.sleep(30)
-            return await self.authenticate(_retry_count=_retry_count + 1)
+            await self.authenticate(_retry_count=_retry_count + 1)
         except Exception as e:
             if _retry_count >= MAX_RETRIES:
                 LOGGER.error("Unknown error", exc_info=True)
@@ -217,7 +217,7 @@ class Library:
                 exc_info=True,
             )
             await asyncio.sleep(30)
-            return await self.authenticate(_retry_count=_retry_count + 1)
+            await self.authenticate(_retry_count=_retry_count + 1)
 
     @reauth_on_fail
     async def get_profile_info(self) -> ProfileInfo:
@@ -464,8 +464,10 @@ class Library:
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 401:
                 raise e
+            return None
         except Exception as e:
             LOGGER.exception(e)
+            return None
 
     @reauth_on_fail
     async def get_image_cover(self, pid: str):
@@ -514,6 +516,7 @@ class Library:
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 401:
                 raise e
+            return DEFAULT_IMAGE_URL
         except Exception as e:
             LOGGER.exception(e)
             return DEFAULT_IMAGE_URL
