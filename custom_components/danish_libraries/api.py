@@ -7,8 +7,8 @@ try:
     # pylint: disable=invalid-name
     from homeassistant.helpers.httpx_client import (
         create_async_httpx_client,
-        httpx2 as httpx,
     )
+    from homeassistant.helpers.httpx_client import httpx2 as httpx
 except ImportError:
     try:
         # Home Assistant versions before 2026.11
@@ -17,7 +17,7 @@ except ImportError:
         # Running outside Home Assistant (standalone use)
         import httpx
 
-        create_async_httpx_client = httpx.AsyncClient
+        create_async_httpx_client = httpx.AsyncClient  # pylint: disable=invalid-name
 
 from .const import (
     COMMON_LOGIN_BASE_URL,
@@ -32,6 +32,7 @@ from .const import (
     MAX_RETRIES,
     PUBHUB_BASE_URL,
     SEARCH_ISBN_GRAPH_QL_QUERY,
+    SEARCH_URLS,
 )
 from .models import EreolenLoan, EreolenReservation, Loan, ProfileInfo, Reservation
 
@@ -191,7 +192,7 @@ class Library:
                 MAX_RETRIES,
             )
             await asyncio.sleep(30)
-            return await self.authenticate(_retry_count=_retry_count + 1)
+            await self.authenticate(_retry_count=_retry_count + 1)
         except httpx.ConnectError as e:
             if _retry_count >= MAX_RETRIES:
                 raise
@@ -203,7 +204,7 @@ class Library:
                 exc_info=True,
             )
             await asyncio.sleep(30)
-            return await self.authenticate(_retry_count=_retry_count + 1)
+            await self.authenticate(_retry_count=_retry_count + 1)
         except Exception as e:
             if _retry_count >= MAX_RETRIES:
                 LOGGER.error("Unknown error", exc_info=True)
@@ -216,7 +217,7 @@ class Library:
                 exc_info=True,
             )
             await asyncio.sleep(30)
-            return await self.authenticate(_retry_count=_retry_count + 1)
+            await self.authenticate(_retry_count=_retry_count + 1)
 
     @reauth_on_fail
     async def get_profile_info(self) -> ProfileInfo:
@@ -396,6 +397,33 @@ class Library:
             image_url,
         )
 
+    async def post_search(self, payload: dict) -> list[httpx.Response]:
+        """Post a query to every search endpoint, results in SEARCH_URLS order."""
+
+        async def post_all():
+            headers = {"Authorization": self.library_bearer_token}
+            tasks = [
+                asyncio.create_task(
+                    self.session.post(
+                        url,
+                        headers=headers,
+                        json=payload,
+                        follow_redirects=False,
+                        timeout=None,
+                    )
+                )
+                for url in SEARCH_URLS
+            ]
+            return await self.unpack_results(tasks)
+
+        results = await post_all()
+        # A single endpoint may reject us, so only treat the token as expired
+        # when all of them do.
+        if results and all(r.status_code == 401 for r in results):
+            await self.authenticate()
+            results = await post_all()
+        return results
+
     @reauth_on_fail
     async def convert_isbn_to_pid(self, isbn: str):
         try:
@@ -408,24 +436,7 @@ class Library:
                     "filters": {},
                 },
             }
-            headers = {"Authorization": self.library_bearer_token}
-            urls = [
-                f"{INFO_BASE_URL}/fbcms-soeg/graphql",
-                f"{INFO_BASE_URL}/next/graphql",
-            ]
-            tasks = [
-                asyncio.create_task(
-                    self.session.post(
-                        url,
-                        headers=headers,
-                        json=payload,
-                        follow_redirects=False,
-                        timeout=None,
-                    )
-                )
-                for url in urls
-            ]
-            results: list[httpx.Response] = await self.unpack_results(tasks)
+            results = await self.post_search(payload)
             for response in results:
                 _log_response("Raw convert_isbn_to_pid response", response)
                 if response.status_code != 200:
@@ -453,8 +464,10 @@ class Library:
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 401:
                 raise e
+            return None
         except Exception as e:
             LOGGER.exception(e)
+            return None
 
     @reauth_on_fail
     async def get_image_cover(self, pid: str):
@@ -465,25 +478,9 @@ class Library:
                 "query": IMAGE_FROM_PID_GRAPH_QL_QUERY,
                 "variables": {"pids": [pid]},
             }
-            image_headers = {"Authorization": self.library_bearer_token}
-            cover_urls = [
-                f"{INFO_BASE_URL}/fbcms-soeg/graphql",
-                f"{INFO_BASE_URL}/next/graphql",
-            ]
-            tasks = [
-                asyncio.create_task(
-                    self.session.post(
-                        url,
-                        headers=image_headers,
-                        json=payload,
-                        follow_redirects=False,
-                        timeout=None,
-                    )
-                )
-                for url in cover_urls
-            ]
-            results: list[httpx.Response] = await self.unpack_results(tasks)
+            results = await self.post_search(payload)
 
+            image_urls = None
             for image_response in results:
                 _log_response("Raw get_image_cover response", image_response)
                 if image_response.status_code != 200:
@@ -519,6 +516,7 @@ class Library:
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 401:
                 raise e
+            return DEFAULT_IMAGE_URL
         except Exception as e:
             LOGGER.exception(e)
             return DEFAULT_IMAGE_URL
@@ -540,13 +538,12 @@ class Library:
     async def unpack_results(self, tasks):
         if len(tasks) == 0:
             return []
-        done, _ = await asyncio.wait(tasks, return_when="ALL_COMPLETED")
         results = []
-        for x in done:
-            if ex := x.exception():
-                LOGGER.exception(ex)
+        for result in await asyncio.gather(*tasks, return_exceptions=True):
+            if isinstance(result, BaseException):
+                LOGGER.error(result, exc_info=result)
                 continue
-            results.append(x.result())
+            results.append(result)
         return results
 
     @staticmethod
